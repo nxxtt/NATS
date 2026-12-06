@@ -92,6 +92,7 @@ panic = "deny"
 [workspace.lints.cargo]
 # T0.1 declares the full section 2.5 inventory up front; code starts using it in M1+.
 unused_dependencies = "allow"
+unused_workspace_dependencies = "allow"
 
 [profile.release]
 lto = "thin"

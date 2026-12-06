@@ -4,3 +4,6 @@
 //! validada, relatório e regras de agregação.
 #![deny(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod phase;
+pub mod units;
