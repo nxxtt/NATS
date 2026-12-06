@@ -6,9 +6,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::raw::{ProbeBytes, RawConfig};
+use super::target::{HostPort, parse_host_port};
 use crate::error::{ConfigError, FieldError};
 use crate::phase::TestMode;
-use crate::report::Warning;
+use crate::report::{Warning, WarningCode};
 use crate::units::{BitsPerSecond, ByteCount, Percent, ProtocolSelection};
 
 const CLOUDFLARE_DOWNLOAD_URL: &str = "https://speed.cloudflare.com/__down?bytes={bytes}";
@@ -19,6 +20,14 @@ const DEFAULT_DOWNLOAD_BYTES: ByteCount = ByteCount::new(25_000_000);
 const DEFAULT_UPLOAD_BYTES: ByteCount = ByteCount::new(10_000_000);
 const DEFAULT_REQUEST_BYTES: ByteCount = ByteCount::new(25_000_000);
 const DEFAULT_PROBE_BYTES: ByteCount = ByteCount::new(100_000_000);
+const MAX_CLOUDFLARE_DOWNLOAD_CAP: ByteCount = ByteCount::new(2_000_000_000);
+const MAX_CLOUDFLARE_UPLOAD_CAP: ByteCount = ByteCount::new(1_000_000_000);
+const MIN_DURATION: Duration = Duration::from_secs(1);
+const MAX_DURATION: Duration = Duration::from_secs(300);
+const MIN_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const MIN_REQUEST_BYTES: ByteCount = ByteCount::new(1_000_000);
+const MAX_REQUEST_BYTES: ByteCount = ByteCount::new(1_000_000_000);
 
 /// Preset de servidor de teste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +135,36 @@ pub struct ServerConfig {
     /// SNI explícito, se houver.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sni: Option<String>,
+}
+
+impl ServerConfig {
+    /// SNI efetivo: explícito ou hostname de `download_url` em HTTPS.
+    #[must_use]
+    pub fn effective_sni(&self) -> Option<String> {
+        if let Some(sni) = &self.sni {
+            return Some(sni.clone());
+        }
+        let parsed = url::Url::parse(&self.download_url).ok()?;
+        if parsed.scheme() != "https" {
+            return None;
+        }
+        match parsed.host()? {
+            url::Host::Domain(host) => Some(host.to_owned()),
+            url::Host::Ipv4(_) | url::Host::Ipv6(_) => None,
+        }
+    }
+}
+
+fn download_endpoint(server: &ServerConfig) -> Option<(String, Option<u16>)> {
+    let parsed = url::Url::parse(&server.download_url).ok()?;
+    Some((
+        parsed.host_str()?.to_owned(),
+        parsed.port_or_known_default(),
+    ))
+}
+
+fn is_hostname(value: &str) -> bool {
+    !value.is_empty() && matches!(url::Host::parse(value), Ok(url::Host::Domain(_)))
 }
 
 /// Parâmetros do teste de throughput.
@@ -289,7 +328,63 @@ impl Config {
     /// Avisos não fatais derivados da configuração.
     #[must_use]
     pub fn warnings(&self) -> Vec<Warning> {
-        Vec::new()
+        let Some(sni) = self.server.effective_sni() else {
+            return Vec::new();
+        };
+        let host = url::Url::parse(&self.server.download_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned));
+        match host {
+            Some(host) if !sni.eq_ignore_ascii_case(&host) => vec![Warning {
+                code: WarningCode::SniMismatch,
+                message: format!("SNI `{sni}` difere do host `{host}` de download_url"),
+            }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Alvo de latência efetivo (`auto` resolve para `download_url`).
+    #[must_use]
+    pub fn effective_latency_target(&self) -> Option<HostPort> {
+        let (host, port) = download_endpoint(&self.server)?;
+        if self.server.latency_target == "auto" {
+            return Some(HostPort { host, port });
+        }
+        let target = parse_host_port(&self.server.latency_target).ok()?;
+        Some(HostPort {
+            host: target.host,
+            port: target.port.or(port),
+        })
+    }
+
+    /// Alvo TCP efetivo (herda host/porta de `download_url` quando omitido).
+    #[must_use]
+    pub fn effective_tcp_target(&self) -> Option<HostPort> {
+        let (host, port) = download_endpoint(&self.server)?;
+        match &self.diagnostics.tcp_target {
+            Some(raw) => {
+                let target = parse_host_port(raw).ok()?;
+                Some(HostPort {
+                    host: target.host,
+                    port: target.port.or(port),
+                })
+            }
+            None => Some(HostPort { host, port }),
+        }
+    }
+
+    /// Alvo UDP efetivo, quando configurado.
+    #[must_use]
+    pub fn effective_udp_target(&self) -> Option<HostPort> {
+        parse_host_port(self.diagnostics.udp_target.as_deref()?).ok()
+    }
+
+    /// Servidor DNS efetivo, quando configurado (porta 53 por default).
+    #[must_use]
+    pub fn effective_dns_server(&self) -> Option<HostPort> {
+        let mut target = parse_host_port(self.server.dns_server.as_deref()?).ok()?;
+        target.port = Some(target.port.unwrap_or(53));
+        Some(target)
     }
 }
 
@@ -332,28 +427,82 @@ impl TryFrom<RawConfig> for Config {
                 reason: "obrigatória quando preset = custom".to_owned(),
             });
         }
+
+        let parsed_download = download_url
+            .as_deref()
+            .and_then(|raw| parse_url(raw, "server.download_url", &mut errors));
+        let parsed_upload = upload_url
+            .as_deref()
+            .and_then(|raw| parse_url(raw, "server.upload_url", &mut errors));
+        if let (Some(download), Some(upload)) = (&parsed_download, &parsed_upload) {
+            let same_host = match (download.host_str(), upload.host_str()) {
+                (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+                _ => false,
+            };
+            if download.scheme() != upload.scheme() || !same_host {
+                errors.push(FieldError {
+                    field: "server.upload_url".to_owned(),
+                    reason: "deve ter o mesmo host e o mesmo esquema de download_url".to_owned(),
+                });
+            }
+        }
+
+        let cloudflare = parsed_download
+            .as_ref()
+            .and_then(url::Url::host_str)
+            .is_some_and(|host| host.eq_ignore_ascii_case("speed.cloudflare.com"));
+        let default_download_cap = cloudflare.then_some(CLOUDFLARE_DOWNLOAD_CAP);
+        let default_upload_cap = cloudflare.then_some(CLOUDFLARE_UPLOAD_CAP);
+
+        let mode = test.mode.unwrap_or(TestMode::Duration);
+        let streams = test.streams.unwrap_or(4);
+        let duration = test.duration.unwrap_or(Duration::from_secs(10));
+        let warmup = test.warmup.unwrap_or(Duration::from_secs(1));
+        let request_bytes = test.request_bytes.unwrap_or(DEFAULT_REQUEST_BYTES);
+        let download_bytes = test.download_bytes.unwrap_or(DEFAULT_DOWNLOAD_BYTES);
+        let upload_bytes = test.upload_bytes.unwrap_or(DEFAULT_UPLOAD_BYTES);
+        let sample_interval = test.sample_interval.unwrap_or(Duration::from_millis(100));
+        let max_download_bytes = test.max_download_bytes.or(default_download_cap);
+        let max_upload_bytes = test.max_upload_bytes.or(default_upload_cap);
+        let latency_target = server
+            .latency_target
+            .clone()
+            .unwrap_or_else(|| "auto".to_owned());
+
+        validate_test(
+            &TestValidation {
+                mode,
+                streams,
+                duration,
+                warmup,
+                request_bytes,
+                download_bytes,
+                upload_bytes,
+                sample_interval,
+                max_download_bytes,
+                max_upload_bytes,
+            },
+            cloudflare,
+            &mut errors,
+        );
+        validate_targets(
+            &TargetValidation {
+                latency_target: &latency_target,
+                tcp_target: diagnostics.tcp_target.as_deref(),
+                udp_target: diagnostics.udp_target.as_deref(),
+                dns_server: server.dns_server.as_deref(),
+                sni: server.sni.as_deref(),
+                download_scheme: parsed_download.as_ref().map(url::Url::scheme),
+            },
+            &mut errors,
+        );
+
         if !errors.is_empty() {
             return Err(ConfigError::Invalid { errors });
         }
-
-        let Some(download_url) = download_url else {
+        let (Some(download_url), Some(upload_url)) = (download_url, upload_url) else {
             return Err(ConfigError::Invalid { errors });
         };
-        let Some(upload_url) = upload_url else {
-            return Err(ConfigError::Invalid { errors });
-        };
-
-        let parsed_download =
-            url::Url::parse(&download_url).map_err(|error| ConfigError::Invalid {
-                errors: vec![FieldError {
-                    field: "server.download_url".to_owned(),
-                    reason: format!("URL inválida: {error}"),
-                }],
-            })?;
-        let host = parsed_download.host_str().unwrap_or_default();
-        let cloudflare = host.eq_ignore_ascii_case("speed.cloudflare.com");
-        let default_download_cap = cloudflare.then_some(CLOUDFLARE_DOWNLOAD_CAP);
-        let default_upload_cap = cloudflare.then_some(CLOUDFLARE_UPLOAD_CAP);
 
         Ok(Self {
             general: GeneralConfig {
@@ -367,22 +516,22 @@ impl TryFrom<RawConfig> for Config {
                 preset,
                 download_url,
                 upload_url,
-                latency_target: server.latency_target.unwrap_or_else(|| "auto".to_owned()),
+                latency_target,
                 dns_server: server.dns_server,
                 sni: server.sni,
             },
             test: TestConfig {
-                mode: test.mode.unwrap_or(TestMode::Duration),
+                mode,
                 protocol: test.protocol.unwrap_or(ProtocolSelection::Auto),
-                streams: test.streams.unwrap_or(4),
-                duration: test.duration.unwrap_or(Duration::from_secs(10)),
-                warmup: test.warmup.unwrap_or(Duration::from_secs(1)),
-                request_bytes: test.request_bytes.unwrap_or(DEFAULT_REQUEST_BYTES),
-                download_bytes: test.download_bytes.unwrap_or(DEFAULT_DOWNLOAD_BYTES),
-                upload_bytes: test.upload_bytes.unwrap_or(DEFAULT_UPLOAD_BYTES),
-                sample_interval: test.sample_interval.unwrap_or(Duration::from_millis(100)),
-                max_download_bytes: test.max_download_bytes.or(default_download_cap),
-                max_upload_bytes: test.max_upload_bytes.or(default_upload_cap),
+                streams,
+                duration,
+                warmup,
+                request_bytes,
+                download_bytes,
+                upload_bytes,
+                sample_interval,
+                max_download_bytes,
+                max_upload_bytes,
             },
             diagnostics: DiagnosticsConfig {
                 dns: diagnostics.dns.unwrap_or(true),
@@ -423,5 +572,227 @@ impl TryFrom<RawConfig> for Config {
                 streams: bench.streams.unwrap_or_else(|| vec![1, 2, 4, 8]),
             },
         })
+    }
+}
+
+fn parse_url(raw: &str, field: &str, errors: &mut Vec<FieldError>) -> Option<url::Url> {
+    match url::Url::parse(raw) {
+        Ok(parsed) => {
+            if !matches!(parsed.scheme(), "http" | "https") {
+                errors.push(FieldError {
+                    field: field.to_owned(),
+                    reason: "deve usar http:// ou https://".to_owned(),
+                });
+            }
+            if parsed.host_str().is_none() {
+                errors.push(FieldError {
+                    field: field.to_owned(),
+                    reason: "URL sem host".to_owned(),
+                });
+            }
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                errors.push(FieldError {
+                    field: field.to_owned(),
+                    reason: "URL não pode conter credenciais".to_owned(),
+                });
+            }
+            Some(parsed)
+        }
+        Err(error) => {
+            errors.push(FieldError {
+                field: field.to_owned(),
+                reason: format!("URL inválida: {error}"),
+            });
+            None
+        }
+    }
+}
+
+struct TestValidation {
+    mode: TestMode,
+    streams: u8,
+    duration: Duration,
+    warmup: Duration,
+    request_bytes: ByteCount,
+    download_bytes: ByteCount,
+    upload_bytes: ByteCount,
+    sample_interval: Duration,
+    max_download_bytes: Option<ByteCount>,
+    max_upload_bytes: Option<ByteCount>,
+}
+
+fn validate_test(test: &TestValidation, cloudflare: bool, errors: &mut Vec<FieldError>) {
+    if !(MIN_DURATION..=MAX_DURATION).contains(&test.duration) {
+        errors.push(FieldError {
+            field: "test.duration".to_owned(),
+            reason: "deve ficar entre 1s e 300s".to_owned(),
+        });
+    }
+    if test.warmup > test.duration / 2 {
+        errors.push(FieldError {
+            field: "test.warmup".to_owned(),
+            reason: "deve ser no máximo metade de test.duration".to_owned(),
+        });
+    }
+    if !(MIN_SAMPLE_INTERVAL..=MAX_SAMPLE_INTERVAL).contains(&test.sample_interval) {
+        errors.push(FieldError {
+            field: "test.sample_interval".to_owned(),
+            reason: "deve ficar entre 100ms e 1s".to_owned(),
+        });
+    } else if test.sample_interval > test.duration {
+        errors.push(FieldError {
+            field: "test.sample_interval".to_owned(),
+            reason: "não pode exceder test.duration".to_owned(),
+        });
+    }
+    if !(1..=64).contains(&test.streams) {
+        errors.push(FieldError {
+            field: "test.streams".to_owned(),
+            reason: "deve ficar entre 1 e 64".to_owned(),
+        });
+    }
+    if !(MIN_REQUEST_BYTES..=MAX_REQUEST_BYTES).contains(&test.request_bytes) {
+        errors.push(FieldError {
+            field: "test.request_bytes".to_owned(),
+            reason: "deve ficar entre 1MB e 1GB".to_owned(),
+        });
+    }
+
+    if let Some(cap) = test.max_download_bytes {
+        validate_cap(
+            cap,
+            cloudflare,
+            MAX_CLOUDFLARE_DOWNLOAD_CAP,
+            "test.max_download_bytes",
+            errors,
+        );
+    }
+    if let Some(cap) = test.max_upload_bytes {
+        validate_cap(
+            cap,
+            cloudflare,
+            MAX_CLOUDFLARE_UPLOAD_CAP,
+            "test.max_upload_bytes",
+            errors,
+        );
+    }
+
+    if test.mode == TestMode::Bytes {
+        validate_byte_target(
+            test.download_bytes,
+            test.max_download_bytes,
+            "test.download_bytes",
+            errors,
+        );
+        validate_byte_target(
+            test.upload_bytes,
+            test.max_upload_bytes,
+            "test.upload_bytes",
+            errors,
+        );
+    }
+}
+
+fn validate_cap(
+    cap: ByteCount,
+    cloudflare: bool,
+    limit: ByteCount,
+    field: &str,
+    errors: &mut Vec<FieldError>,
+) {
+    if cap.get() == 0 {
+        errors.push(FieldError {
+            field: field.to_owned(),
+            reason: "deve ser maior que zero".to_owned(),
+        });
+    } else if cloudflare && cap > limit {
+        errors.push(FieldError {
+            field: field.to_owned(),
+            reason: format!("excede o teto público de {} bytes", limit.get()),
+        });
+    }
+}
+
+fn validate_byte_target(
+    target: ByteCount,
+    cap: Option<ByteCount>,
+    field: &str,
+    errors: &mut Vec<FieldError>,
+) {
+    if target.get() == 0 {
+        errors.push(FieldError {
+            field: field.to_owned(),
+            reason: "deve ser maior que zero no modo bytes".to_owned(),
+        });
+    } else if let Some(cap) = cap {
+        if target > cap {
+            errors.push(FieldError {
+                field: field.to_owned(),
+                reason: "não pode exceder o cap correspondente".to_owned(),
+            });
+        }
+    }
+}
+
+struct TargetValidation<'a> {
+    latency_target: &'a str,
+    tcp_target: Option<&'a str>,
+    udp_target: Option<&'a str>,
+    dns_server: Option<&'a str>,
+    sni: Option<&'a str>,
+    download_scheme: Option<&'a str>,
+}
+
+fn validate_targets(targets: &TargetValidation<'_>, errors: &mut Vec<FieldError>) {
+    if targets.latency_target != "auto" {
+        if let Err(error) = parse_host_port(targets.latency_target) {
+            errors.push(FieldError {
+                field: "server.latency_target".to_owned(),
+                reason: error.to_string(),
+            });
+        }
+    }
+    if let Some(raw) = targets.tcp_target {
+        if let Err(error) = parse_host_port(raw) {
+            errors.push(FieldError {
+                field: "diagnostics.tcp_target".to_owned(),
+                reason: error.to_string(),
+            });
+        }
+    }
+    if let Some(raw) = targets.udp_target {
+        match parse_host_port(raw) {
+            Ok(target) if target.port.is_none() => errors.push(FieldError {
+                field: "diagnostics.udp_target".to_owned(),
+                reason: "exige porta explícita".to_owned(),
+            }),
+            Ok(_) => {}
+            Err(error) => errors.push(FieldError {
+                field: "diagnostics.udp_target".to_owned(),
+                reason: error.to_string(),
+            }),
+        }
+    }
+    if let Some(raw) = targets.dns_server {
+        if let Err(error) = parse_host_port(raw) {
+            errors.push(FieldError {
+                field: "server.dns_server".to_owned(),
+                reason: error.to_string(),
+            });
+        }
+    }
+    if let Some(sni) = targets.sni {
+        if targets.download_scheme == Some("http") {
+            errors.push(FieldError {
+                field: "server.sni".to_owned(),
+                reason: "não pode ser definido com download_url em http://".to_owned(),
+            });
+        }
+        if !is_hostname(sni) {
+            errors.push(FieldError {
+                field: "server.sni".to_owned(),
+                reason: "deve ser um hostname sem esquema, porta ou IP".to_owned(),
+            });
+        }
     }
 }
