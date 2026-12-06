@@ -7,7 +7,8 @@
 
 pub mod error;
 pub mod phase;
+pub mod report;
 pub mod sample;
 pub mod units;
 
-mod serde_helpers;
+mod serialize;

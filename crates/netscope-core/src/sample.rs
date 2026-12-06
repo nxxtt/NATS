@@ -11,7 +11,7 @@ use crate::units::{BitsPerSecond, MeasurementMethod, StreamId};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThroughputSample {
     /// Instante da amostra, em milissegundos desde o início do teste.
-    #[serde(with = "crate::serde_helpers::duration_ms")]
+    #[serde(with = "crate::serialize::duration_ms")]
     pub at: Duration,
     /// Fase durante a qual a amostra foi coletada.
     pub phase: Phase,
@@ -27,7 +27,7 @@ pub struct ThroughputSample {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LatencySample {
     /// Instante da amostra, em milissegundos desde o início do teste.
-    #[serde(with = "crate::serde_helpers::duration_ms")]
+    #[serde(with = "crate::serialize::duration_ms")]
     pub at: Duration,
     /// Fase durante a qual a amostra foi coletada.
     pub phase: Phase,
@@ -36,7 +36,7 @@ pub struct LatencySample {
     /// Stream associado, quando aplicável.
     pub stream: Option<StreamId>,
     /// RTT medido. Timeouts não geram amostra, portanto nunca é zero por timeout.
-    #[serde(with = "crate::serde_helpers::duration_ms")]
+    #[serde(with = "crate::serialize::duration_ms")]
     pub rtt: Duration,
 }
 
