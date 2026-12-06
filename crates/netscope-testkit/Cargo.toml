@@ -1,0 +1,19 @@
+[package]
+name = "netscope-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+tokio-test.workspace = true
+axum.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
+proptest.workspace = true

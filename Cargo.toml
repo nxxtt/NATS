@@ -1,0 +1,97 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/netscope-core",
+    "crates/netscope-net",
+    "crates/netscope-cli",
+    "crates/netscope-testkit",
+]
+default-members = ["crates/netscope-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# internal
+netscope-core = { path = "crates/netscope-core" }
+netscope-net = { path = "crates/netscope-net" }
+
+# core
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+humantime = "2"
+humantime-serde = "1"
+url = "2"
+uuid = { version = "1", features = ["v7", "serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+rand = "0.10"
+rand_chacha = "0.10"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "signal"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+# net
+bytes = "1"
+http = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1"
+tokio-stream = { version = "0.1", features = ["net"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "http2", "native-tokio"] }
+x509-parser = "0.18"
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+hickory-resolver = "0.26"
+surge-ping = "0.9"
+
+# cli
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+serde_json = "1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ratatui = "0.30"
+crossterm = "0.29"
+
+# optional protocol / capture dependencies
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
+pcap = "2.5"
+socket2 = { version = "0.6", features = ["all"] }
+
+# test / testkit
+tempfile = "3"
+tokio-test = "0.4"
+axum = "0.8"
+rcgen = "0.14"
+tokio-rustls = "0.26"
+assert_cmd = "2"
+predicates = "3"
+serial_test = "4"
+proptest = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.lints.cargo]
+# T0.1 declares the full section 2.5 inventory up front; code starts using it in M1+.
+unused_dependencies = "allow"
+
+[profile.release]
+lto = "thin"
