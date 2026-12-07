@@ -56,6 +56,11 @@ fn probe_error_rate_limited_keeps_retry_after() {
         retry_after: Some(Duration::from_secs(3)),
     };
 
+    assert_eq!(
+        error.to_string(),
+        "servidor limitou a taxa (status 429, retry-after Some(3s))"
+    );
+
     match error {
         ProbeError::RateLimited {
             status,
@@ -85,6 +90,47 @@ fn run_error_converts_from_io() {
 
     assert!(matches!(error, RunError::Io(_)));
     assert!(error.to_string().contains("falhou"));
+}
+
+#[test]
+fn error_messages_follow_the_contract() {
+    assert_eq!(ProbeError::Dns("x".into()).to_string(), "DNS falhou: x");
+    assert_eq!(
+        ProbeError::Connect("x".into()).to_string(),
+        "conexão TCP falhou: x"
+    );
+    assert_eq!(
+        ProbeError::Tls("x".into()).to_string(),
+        "handshake TLS falhou: x"
+    );
+    assert_eq!(
+        ProbeError::PermissionDenied("pcap").to_string(),
+        "permissão negada para pcap"
+    );
+    assert_eq!(
+        ProbeError::Unsupported("http3").to_string(),
+        "protocolo não suportado nesta build: http3"
+    );
+    assert_eq!(
+        RunError::Unsupported("http3").to_string(),
+        "protocolo não suportado nesta build: http3"
+    );
+    assert_eq!(
+        RunError::Io(std::io::Error::other("x")).to_string(),
+        "falha de I/O: x"
+    );
+    assert_eq!(
+        RunError::Internal("x".into()).to_string(),
+        "erro interno: x"
+    );
+    assert_eq!(
+        ConfigError::Io {
+            path: "a.toml".into(),
+            source: std::io::Error::other("x"),
+        }
+        .to_string(),
+        "falha ao ler a.toml: x"
+    );
 }
 
 #[test]

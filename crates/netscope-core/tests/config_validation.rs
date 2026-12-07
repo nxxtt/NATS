@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use netscope_core::config::target::{HostPort, parse_host_port};
-use netscope_core::config::{Config, ConfigError};
+use netscope_core::config::{Config, ConfigError, FieldError, Preset, ServerConfig};
 use netscope_core::report::WarningCode;
 use netscope_core::units::ByteCount;
 
@@ -11,11 +11,18 @@ fn parse(toml: &str) -> Config {
     Config::from_toml(toml).unwrap()
 }
 
-fn fields(toml: &str) -> Vec<String> {
+fn error_list(toml: &str) -> Vec<FieldError> {
     match Config::from_toml(toml).unwrap_err() {
-        ConfigError::Invalid { errors } => errors.into_iter().map(|error| error.field).collect(),
+        ConfigError::Invalid { errors } => errors,
         other => panic!("erro inesperado: {other}"),
     }
+}
+
+fn fields(toml: &str) -> Vec<String> {
+    error_list(toml)
+        .into_iter()
+        .map(|error| error.field)
+        .collect()
 }
 
 fn assert_field(toml: &str, field: &str) {
@@ -25,9 +32,33 @@ fn assert_field(toml: &str, field: &str) {
 
 #[test]
 fn warmup_above_half_duration_is_invalid() {
-    assert_field(
-        "[test]\nduration = \"10s\"\nwarmup = \"6s\"\n",
-        "test.warmup",
+    let errors = error_list("[test]\nduration = \"10s\"\nwarmup = \"6s\"\n");
+    let error = errors
+        .iter()
+        .find(|error| error.field == "test.warmup")
+        .unwrap();
+
+    assert!(error.reason.contains("6s"), "{}", error.reason);
+    assert!(error.reason.contains("5s"), "{}", error.reason);
+    assert!(
+        error.reason.contains("test.duration / 2"),
+        "{}",
+        error.reason
+    );
+}
+
+#[test]
+fn warmup_error_in_bytes_mode_mentions_safety_cap() {
+    let errors = error_list("[test]\nmode = \"bytes\"\nduration = \"10s\"\nwarmup = \"6s\"\n");
+    let error = errors
+        .iter()
+        .find(|error| error.field == "test.warmup")
+        .unwrap();
+
+    assert!(
+        error.reason.contains("teto de segurança"),
+        "{}",
+        error.reason
     );
 }
 
@@ -191,6 +222,32 @@ fn explicit_sni_with_http_is_invalid() {
          sni = \"example.com\"\n",
         "server.sni",
     );
+}
+
+#[test]
+fn explicit_sni_with_ip_is_invalid() {
+    assert_field(
+        "[server]\n\
+         preset = \"custom\"\n\
+         download_url = \"https://1.2.3.4/down\"\n\
+         upload_url = \"https://1.2.3.4/up\"\n\
+         sni = \"example.com\"\n",
+        "server.sni",
+    );
+}
+
+#[test]
+fn effective_sni_returns_none_for_explicit_sni_with_ip() {
+    let server = ServerConfig {
+        preset: Preset::Custom,
+        download_url: "https://1.2.3.4/down".to_owned(),
+        upload_url: "https://1.2.3.4/up".to_owned(),
+        latency_target: "auto".to_owned(),
+        dns_server: None,
+        sni: Some("example.com".to_owned()),
+    };
+
+    assert_eq!(server.effective_sni(), None);
 }
 
 #[test]

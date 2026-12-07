@@ -141,17 +141,15 @@ impl ServerConfig {
     /// SNI efetivo: explícito ou hostname de `download_url` em HTTPS.
     #[must_use]
     pub fn effective_sni(&self) -> Option<String> {
-        if let Some(sni) = &self.sni {
-            return Some(sni.clone());
-        }
         let parsed = url::Url::parse(&self.download_url).ok()?;
         if parsed.scheme() != "https" {
             return None;
         }
-        match parsed.host()? {
-            url::Host::Domain(host) => Some(host.to_owned()),
-            url::Host::Ipv4(_) | url::Host::Ipv6(_) => None,
-        }
+        let host = match parsed.host()? {
+            url::Host::Domain(host) => host.to_owned(),
+            url::Host::Ipv4(_) | url::Host::Ipv6(_) => return None,
+        };
+        Some(self.sni.clone().unwrap_or(host))
     }
 }
 
@@ -515,6 +513,10 @@ impl TryFrom<RawConfig> for Config {
             cloudflare,
             &mut errors,
         );
+        let download_host_is_ip = parsed_download
+            .as_ref()
+            .and_then(url::Url::host)
+            .is_some_and(|host| matches!(host, url::Host::Ipv4(_) | url::Host::Ipv6(_)));
         validate_targets(
             &TargetValidation {
                 latency_target: &latency_target,
@@ -524,6 +526,7 @@ impl TryFrom<RawConfig> for Config {
                 dns_server: server.dns_server.as_deref(),
                 sni: server.sni.as_deref(),
                 download_scheme: parsed_download.as_ref().map(url::Url::scheme),
+                download_host_is_ip,
             },
             &mut errors,
         );
@@ -799,9 +802,17 @@ fn validate_test(test: &TestValidation, cloudflare: bool, errors: &mut Vec<Field
         });
     }
     if test.warmup > test.duration / 2 {
+        let mut reason = format!(
+            "warmup de {:?} excede o limite de {:?} (test.duration / 2)",
+            test.warmup,
+            test.duration / 2
+        );
+        if test.mode == TestMode::Bytes {
+            reason.push_str("; no modo bytes, test.duration é apenas teto de segurança");
+        }
         errors.push(FieldError {
             field: "test.warmup".to_owned(),
-            reason: "deve ser no máximo metade de test.duration".to_owned(),
+            reason,
         });
     }
     if !(MIN_SAMPLE_INTERVAL..=MAX_SAMPLE_INTERVAL).contains(&test.sample_interval) {
@@ -894,13 +905,13 @@ fn validate_byte_target(
             field: field.to_owned(),
             reason: "deve ser maior que zero no modo bytes".to_owned(),
         });
-    } else if let Some(cap) = cap {
-        if target > cap {
-            errors.push(FieldError {
-                field: field.to_owned(),
-                reason: "não pode exceder o cap correspondente".to_owned(),
-            });
-        }
+    } else if let Some(cap) = cap
+        && target > cap
+    {
+        errors.push(FieldError {
+            field: field.to_owned(),
+            reason: "não pode exceder o cap correspondente".to_owned(),
+        });
     }
 }
 
@@ -912,24 +923,25 @@ struct TargetValidation<'a> {
     dns_server: Option<&'a str>,
     sni: Option<&'a str>,
     download_scheme: Option<&'a str>,
+    download_host_is_ip: bool,
 }
 
 fn validate_targets(targets: &TargetValidation<'_>, errors: &mut Vec<FieldError>) {
-    if targets.latency_target != "auto" {
-        if let Err(error) = parse_host_port(targets.latency_target) {
-            errors.push(FieldError {
-                field: "server.latency_target".to_owned(),
-                reason: error.to_string(),
-            });
-        }
+    if targets.latency_target != "auto"
+        && let Err(error) = parse_host_port(targets.latency_target)
+    {
+        errors.push(FieldError {
+            field: "server.latency_target".to_owned(),
+            reason: error.to_string(),
+        });
     }
-    if let Some(raw) = targets.tcp_target {
-        if let Err(error) = parse_host_port(raw) {
-            errors.push(FieldError {
-                field: "diagnostics.tcp_target".to_owned(),
-                reason: error.to_string(),
-            });
-        }
+    if let Some(raw) = targets.tcp_target
+        && let Err(error) = parse_host_port(raw)
+    {
+        errors.push(FieldError {
+            field: "diagnostics.tcp_target".to_owned(),
+            reason: error.to_string(),
+        });
     }
     if targets.udp && targets.udp_target.is_none() {
         errors.push(FieldError {
@@ -950,19 +962,24 @@ fn validate_targets(targets: &TargetValidation<'_>, errors: &mut Vec<FieldError>
             }),
         }
     }
-    if let Some(raw) = targets.dns_server {
-        if let Err(error) = parse_host_port(raw) {
-            errors.push(FieldError {
-                field: "server.dns_server".to_owned(),
-                reason: error.to_string(),
-            });
-        }
+    if let Some(raw) = targets.dns_server
+        && let Err(error) = parse_host_port(raw)
+    {
+        errors.push(FieldError {
+            field: "server.dns_server".to_owned(),
+            reason: error.to_string(),
+        });
     }
     if let Some(sni) = targets.sni {
         if targets.download_scheme == Some("http") {
             errors.push(FieldError {
                 field: "server.sni".to_owned(),
                 reason: "não pode ser definido com download_url em http://".to_owned(),
+            });
+        } else if targets.download_host_is_ip {
+            errors.push(FieldError {
+                field: "server.sni".to_owned(),
+                reason: "não pode ser definido com download_url em IP".to_owned(),
             });
         }
         if !is_hostname(sni) {

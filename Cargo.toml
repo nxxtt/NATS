@@ -11,7 +11,6 @@ default-members = ["crates/netscope-cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
@@ -22,7 +21,7 @@ netscope-net = { path = "crates/netscope-net" }
 # core
 thiserror = "2.0.21"
 serde = { version = "1.0.229", features = ["derive"] }
-toml = "1.2.3+spec-1.1.0"
+toml = "1.2.3"
 humantime = "2.4.0"
 humantime-serde = "1.1.1"
 url = "2.5.9"
@@ -43,7 +42,7 @@ hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"
 http-body-util = "0.1.5"
 tokio-stream = { version = "0.1.19", features = ["net"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "logging", "std", "tls12"] }
-hyper-rustls = { version = "0.27.10", default-features = false, features = ["ring", "http1", "http2", "native-tokio"] }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["ring", "http1", "native-tokio"] }
 x509-parser = "0.18.1"
 rustls-native-certs = "0.8.5"
 webpki-roots = "1.0.12"
@@ -71,7 +70,7 @@ tempfile = "3.27.0"
 tokio-test = "0.4.6"
 axum = "0.8.9"
 rcgen = "0.14.12"
-tokio-rustls = "0.26.6"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 assert_cmd = "2.2.2"
 predicates = "3.1.4"
 serial_test = "4.0.1"

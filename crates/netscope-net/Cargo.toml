@@ -2,7 +2,6 @@
 name = "netscope-net"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 
 [lints]
@@ -10,7 +9,7 @@ workspace = true
 
 [features]
 default = []
-http2 = ["hyper/http2", "hyper-util/http2"]
+http2 = ["hyper/http2", "hyper-util/http2", "hyper-rustls/http2"]
 quic = ["dep:quinn", "dep:h3", "dep:h3-quinn"]
 udp = []
 traceroute = ["dep:socket2"]

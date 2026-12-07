@@ -6,7 +6,7 @@
 
 **Arquitetura:** workspace Rust com núcleo de domínio independente de I/O, adaptadores de protocolo e binário CLI/TUI. O runtime Tokio cuida de I/O, timers e orquestração; a agregação roda em task assíncrona; `spawn_blocking` cobre trabalho bloqueante pontual; uma thread dedicada existe apenas para pcap. A comunicação é feita por canais limitados e snapshots imutáveis.
 
-**Stack principal:** Rust 1.85+ (Edition 2024), Tokio, Hyper, rustls, hickory-resolver, quinn, surge-ping, serde/toml, clap, ratatui, rand_chacha, uuid, time, async-trait, tracing, proptest e criterion. As dependências diretas e as features opcionais estão na seção 2.5; o alvo principal de uso é Windows 10/11 para usuário comum/técnico doméstico, com Linux e macOS suportados.
+**Stack principal:** Rust stable (Edition 2024), Tokio, Hyper, rustls, hickory-resolver, quinn, surge-ping, serde/toml, clap, ratatui, rand_chacha, uuid, time, async-trait, tracing, proptest e criterion. As dependências diretas e as features opcionais estão na seção 2.5; o alvo principal de uso é Windows 10/11 para usuário comum/técnico doméstico, com Linux e macOS suportados.
 
 ---
 
@@ -53,7 +53,7 @@
 ```text
 netscope/
 ├── Cargo.toml                    # workspace, lints, perfis
-├── rust-toolchain.toml           # 1.85+, Edition 2024
+├── rust-toolchain.toml           # stable, Edition 2024
 ├── rustfmt.toml
 ├── deny.toml
 ├── README.md
@@ -476,7 +476,7 @@ impl TryFrom<RawConfig> for Config {
 - `latency_target = "auto"` resolve para o host e a porta efetivos de `download_url`; um alvo explícito (`host` ou `host:port`) tem o host usado como está e, sem porta, herda a porta efetiva de `download_url` (443 em `https` sem porta, 80 em `http` sem porta). 443 não é default universal.
 - `server.preset = "custom"` exige `download_url` e `upload_url` explícitas; preset desconhecido é erro. O `--server`, flag global, é aplicado depois do TOML e antes da validação, substituindo o pacote do preset.
 - `download_url` e `upload_url` devem ter o mesmo host **e o mesmo esquema** no v1 (comparação case-insensitive; portas e caminhos podem diferir); se diferirem, o erro aponta `server.upload_url`. Um único SNI cobre download e upload, e não há upload HTTPS contra download HTTP. Se os hosts ou esquemas precisarem diferir no futuro, entram `download_sni`/`upload_sni` e verificações separadas.
-- `server.sni` é `Option<String>`, default `None`. O valor explícito é validado como hostname (sem esquema, porta ou IP literal). O SNI efetivo vem, nesta ordem: valor explícito no TOML → SNI do pacote do preset quando `--server cloudflare` → host de `download_url`, **somente** quando a URL é `https://` e o host é um nome. Com `http://` ou host IP, o efetivo é `None`; HTTPS por IP verifica o IP/SAN sem SNI. Um `server.sni` explícito com `download_url` em `http://` é erro de validação (exit 2), porque não há TLS; a checagem ocorre depois de preset/`--server` e antes de abrir sockets. `--server custom` não injeta SNI nem apaga um valor explícito. Divergência entre o SNI efetivo e o host de `download_url` gera warning `SniMismatch` (com SNI e host na mensagem), não erro.
+- `server.sni` é `Option<String>`, default `None`. O valor explícito é validado como hostname (sem esquema, porta ou IP literal). O SNI efetivo vem, nesta ordem: valor explícito no TOML → SNI do pacote do preset quando `--server cloudflare` → host de `download_url`, **somente** quando a URL é `https://` e o host é um nome. Com `http://` ou host IP, o efetivo é `None`; HTTPS por IP verifica o IP/SAN sem SNI. Um `server.sni` explícito com `download_url` em `http://` ou em host IP é erro de validação (exit 2), porque não há SNI a enviar; a checagem ocorre depois de preset/`--server` e antes de abrir sockets. `--server custom` não injeta SNI nem apaga um valor explícito. Divergência entre o SNI efetivo e o host de `download_url` gera warning `SniMismatch` (com SNI e host na mensagem), não erro.
 - `diagnostics.udp` tem default `false`; `--udp-target <host:port>` liga o probe UDP só naquela execução e vence o config. `udp = true` exige `udp_target` preenchido, senão erro de validação; a presença de `udp_target` sozinha não liga o probe. `diagnostics.tcp_target` cai para o host e a porta efetivos de `download_url` quando omitido (443 em `https` sem porta, 80 em `http` sem porta).
 - `bench.protocols` é lista não vazia de `http1 | http2 | http3`, sem duplicatas; `bench.streams` é uma cadeia de dobramento: estritamente crescente, cada valor = 2 × o anterior, entre 1 e 64 (ex.: `[1, 2, 4, 8]`). Lista de um elemento é válida e produz `efficiency: None`.
 - `monitor.probe_duration` fica entre 1s e 60s; `monitor.probe_bytes` é `Option<ByteCount>`: ausente no TOML usa `100MB`, `"none"`/`"unlimited"` desliga o teto e zero é inválido. Quando `Some`, o probe termina no primeiro de `probe_duration` ou `probe_bytes`; `None` termina só por duração. `monitor.latency_samples >= 10` (default 30); `monitor.min_download`, `max_latency` e `max_loss` são opcionais. `min_download` é avaliado quando `termination != Error | Cancelled` e `effective_duration >= 0,5s`, inclusive com cap; janela curta gera warning.
@@ -485,16 +485,16 @@ impl TryFrom<RawConfig> for Config {
 - `latency_target`, `diagnostics.tcp_target`, `diagnostics.udp_target` e `diagnostics.dns_server` usam um parser único `host[:porta]`: IPv6 literal entre colchetes, sem esquema/caminho/credenciais, porta entre 1 e 65535. `latency_target` aceita `auto`; `tcp_target` herda a porta efetiva quando omitida; `udp_target` exige porta; `dns_server` usa 53 quando omitida. Sintaxe inválida é erro de validação (exit 2) antes de qualquer socket; falha de resolução ou conexão em runtime continua erro de fase (3/5).
 - Upload usa chunks fixos de 64 KiB e uma janela em voo de no máximo 4 chunks; o corpo nunca é alocado inteiro.
 - URLs apenas `http`/`https`, sem credenciais embutidas.
-- `Config::validate()` é chamado antes de qualquer socket; nenhum valor é ajustado silenciosamente (clamp).
+- A validação ocorre em `TryFrom<RawConfig> for Config`, antes de qualquer socket; não há `Config::validate()` separado. Nenhum valor é ajustado silenciosamente (clamp).
 
 ### 3.3 Erros
 
 ```rust
 #[derive(thiserror::Error, Debug)]
 pub enum ConfigError {
-    #[error("falha ao ler {path}: {source}")]
+    #[error("falha ao ler {}: {source}", path.display())]
     Io { path: PathBuf, source: std::io::Error },
-    #[error("TOML inválido em {path}: {source}")]
+    #[error("TOML inválido em {}: {source}", path.display())]
     Parse { path: PathBuf, source: toml::de::Error },
     #[error("configuração inválida: {errors:?}")]
     Invalid { errors: Vec<FieldError> },
@@ -519,7 +519,11 @@ pub enum ProbeError {
     HttpStatus(u16),
     #[error("servidor limitou a taxa (status {status}, retry-after {retry_after:?})")]
     RateLimited { status: u16, retry_after: Option<Duration> },
-    #[error("resposta truncada: esperado {expected:?}, recebido {received:?}")]
+    #[error(
+        "resposta truncada: esperado {} bytes, recebido {} bytes",
+        expected.get(),
+        received.get()
+    )]
     Truncated { expected: ByteCount, received: ByteCount },
     #[error("permissão negada para {0}")]
     PermissionDenied(&'static str),
@@ -974,7 +978,7 @@ pub struct MonitorRecord {
     pub schema_version: u16,
     pub started_at: time::OffsetDateTime,
     pub target: TargetSummary,
-    pub protocol: Option<ProtocolInfo>, // download e depois upload; None se nenhuma direção negociou
+    pub protocol: Option<ProtocolInfo>, // somente download; None se nada foi negociado
     pub probe: MonitorProbe,
     pub status: ReportStatus,
     pub metrics: MonitorMetrics,
@@ -1348,7 +1352,7 @@ streams = [1, 2, 4, 8]
 - Caps são política por host resolvido: `speed.cloudflare.com` usa 200 MB/100 MB por padrão e recusa acima de 2 GB/1 GB; host custom aceita `max_*_bytes` opcional, e a ausência significa sem cap.
 - `latency_target = "auto"` resolve para o host e a porta efetivos de `download_url`; um alvo explícito tem o host usado como está e, sem porta, herda essa porta efetiva, e 443 é só o default de `https` sem porta; a regra “alvo explícito não é reescrito” vale para esse campo, não para `--server`, que é uma sobrescrita operacional explícita de `download_url`/`upload_url`/`latency_target`.
 - `server.preset = "custom"` exige `download_url` e `upload_url` explícitas; preset desconhecido é erro. `--server`, flag global, é aplicado depois do TOML e antes da validação, substituindo o pacote do preset. `download_url` e `upload_url` precisam ter o mesmo host **e o mesmo esquema** (case-insensitive; portas podem diferir), senão o erro aponta `server.upload_url`; um único SNI cobre as duas direções.
-- `server.sni` é `Option<String>`; o efetivo é `sni` explícito → SNI do preset `cloudflare` → host de `download_url`, mas a derivação automática só vale para `https://` com hostname. Com `http://` ou host IP, o efetivo é `None`; HTTPS por IP verifica o IP/SAN sem SNI. SNI explícito com `download_url` em `http://` é erro de validação (exit 2), validado depois de preset/`--server` e antes de sockets. `custom` não injeta SNI nem apaga valor explícito. SNI explícito inválido (esquema, porta ou IP) é erro; divergência com o host da URL gera warning `SniMismatch`.
+- `server.sni` é `Option<String>`; o efetivo é `sni` explícito → SNI do preset `cloudflare` → host de `download_url`, mas a derivação automática só vale para `https://` com hostname. Com `http://` ou host IP, o efetivo é `None`; HTTPS por IP verifica o IP/SAN sem SNI. SNI explícito com `download_url` em `http://` ou em host IP é erro de validação (exit 2), validado depois de preset/`--server` e antes de sockets. `custom` não injeta SNI nem apaga valor explícito. SNI explícito inválido (esquema, porta ou IP) é erro; divergência com o host da URL gera warning `SniMismatch`.
 - `bench.protocols` é lista não vazia de `http1`/`http2`/`http3`, sem duplicatas; `bench.streams` é cadeia de dobramento (estritamente crescente, cada valor = 2 × anterior, 1–64, sem duplicatas); `run --streams` aceita um único valor. O default é resolvido pelas features compiladas: `["http1"]` mais `"http2"` quando `http2` existe; `http3` só entra explicitamente. `bench.runs` default 10; valores menores são válidos, mas produzem `ci95: None` com motivo. Lista explícita continua validada estritamente, inclusive contra features ausentes.
 - `diagnostics.udp` default `false`; `udp = true` exige `udp_target` preenchido; `--udp-target` liga o probe só na execução. `diagnostics.pcap = true` é aceito só no `run`; no `diagnose`, é ignorado com warning.
 - `monitor.probe_duration` fica entre 1s e 60s; `monitor.probe_bytes` é `Option<ByteCount>`: ausente usa `100MB`, `"none"`/`"unlimited"` desliga o teto, zero é inválido; `monitor.latency_samples >= 10` (default 30); quando `Some`, o probe termina no primeiro de duração/bytes; `min_download` é avaliado com `effective_duration >= 0,5s`, inclusive com cap; `monitor.min_download`, `max_latency` e `max_loss` são opcionais.
@@ -1403,7 +1407,7 @@ streams = [1, 2, 4, 8]
 | Área | Casos |
 |---|---|
 | Unidades | conversão bits/bytes, parsing de `25MB` vs `25MiB`, formatação, overflow, validação de `OverheadRatio`/`Efficiency`/`SignedMillis` |
-| Config | defaults, precedência, campo desconhecido, ranges, modo duração/bytes, alvos agregados por direção, `warmup` 0..=duration/2 nos dois modos, `warmup` acima do limite = exit 2 e `warmup = 0` válido, `warmup_bytes`, caps por host, `ip_family`, `--ipv4`/`--ipv6` globais, `bench.streams` em cadeia, `bench.runs`, default de `bench.protocols` por feature, `dns_compare`, `udp`/`udp_target`, `probe_bytes = "none"`, `preset = "custom"` exige URLs, `--server` substitui o pacote do preset, SNI efetivo (explícito → preset → host), derivado só em HTTPS hostname (URL em IP/`http://` sem SNI), SNI explícito com `http://` = exit 2, warning `SniMismatch`, host único entre `download_url`/`upload_url`, herança de porta do `latency_target` (443 em `https`, 80 em `http`, porta custom) e preservação de porta declarada, mesmo esquema entre download/upload, `{bytes}` opcional, alvos do modo bytes incluindo warmup, parser `host[:porta]` de `latency_target`/`tcp_target`/`udp_target`/`dns_server`, `monitor.interval > 0`, `bench.runs >= 1` e `sample_interval` entre 100 ms e 1 s |
+| Config | defaults, precedência, campo desconhecido, ranges, modo duração/bytes, alvos agregados por direção, `warmup` 0..=duration/2 nos dois modos, `warmup` acima do limite = exit 2 e `warmup = 0` válido, `warmup_bytes`, caps por host, `ip_family`, `--ipv4`/`--ipv6` globais, `bench.streams` em cadeia, `bench.runs`, default de `bench.protocols` por feature, `dns_compare`, `udp`/`udp_target`, `probe_bytes = "none"`, `preset = "custom"` exige URLs, `--server` substitui o pacote do preset, SNI efetivo (explícito → preset → host), derivado só em HTTPS hostname (URL em IP/`http://` sem SNI), SNI explícito com `http://` ou IP = exit 2, warning `SniMismatch`, host único entre `download_url`/`upload_url`, herança de porta do `latency_target` (443 em `https`, 80 em `http`, porta custom) e preservação de porta declarada, mesmo esquema entre download/upload, `{bytes}` opcional, alvos do modo bytes incluindo warmup, parser `host[:porta]` de `latency_target`/`tcp_target`/`udp_target`/`dns_server`, `monitor.interval > 0`, `bench.runs >= 1` e `sample_interval` entre 100 ms e 1 s |
 | Estatística | percentis, jitter MAD (timeout quebra a cadeia de pares), perda `Option`, Jain, ramp-up, IC bootstrap, IC de Wilson para perda, variabilidade, amostras insuficientes |
 | Fases | transições válidas/inválidas, `TerminationReason`, cancelamento, resultado parcial, derivação de `ReportStatus`/exit code (`Error` + `DurationElapsed` = `Partial`; `ServerEnded` com bytes > 0 = `Complete`; `ServerEnded` com zero bytes = fase inválida e `EmptyPayload`; todas as fases críticas falharem = `Failed`) |
 | Relatório | round-trip JSON, `schema_version`, `Option` vira `null`, três taxas por direção + `wire_bytes` run-level no pcap, totais `application_bytes`/`transport_bytes` fechando com os streams, `quality`, `samples` com `--samples`, `DiagnosticsReport` completo com `tcp_target`/`udp_target` e `PhaseDiagnostics.rcode`, `PhaseStats` opcional, `StreamReport.ttfb`, `StreamReport.signals` (`age`/`cache_status`/`content_encoding`) copiado de `ThroughputOutcome.signals`, `MonitorRecord.probe`/`metrics.dns`/`metrics.tcp`, `download_url_resolved`, `BenchReport.plan`/`status`/`BenchRun.errors`/`efficiency_n`, ownership de `errors`/`warnings` sem espelhamento, `TargetSpec.preset` como chave aplicada e `server` como rótulo humano, `TargetSpec` achatado, `protocol` por direção e top-level com ordem download→upload, `sent`/`n` em latência, ausência de `NaN`/`Inf` |
@@ -1496,7 +1500,7 @@ As features só existem em `netscope-cli`/`netscope-net`; por isso o CI usa `-p`
 Matriz:
 
 - Ubuntu, Windows e macOS com Rust stable.
-- Job de MSRV (1.85) apenas compilando.
+- A matriz de qualidade cobre o Rust stable nos três SOs; não há job separado de versão mínima.
 - Job Linux separado com `libpcap-dev` para compilar `pcap,traceroute`.
 - Windows e macOS compilam o build padrão sem `pcap`; o job Linux cobre a feature.
 - Smoke real de pcap no Windows é manual, com Npcap instalado; não roda no CI.
@@ -1642,7 +1646,7 @@ Até T3.1, `protocol = "http2"` retorna `Unsupported` e `auto` não anuncia `h2`
 | Link mais rápido que o cap padrão | Teste de 10s encurta acima de ~145 Mbps (download) / ~73 Mbps (upload) e vira curto acima de ~267 Mbps / ~133 Mbps, com warmup de 1s | 200 MB/100 MB, com 1s de warmup, esgotam 10s em ~145/73 Mbps; entre o cap e 2× o cap a janela encurta mas é válida; `ShortMeasurement` só com `effective_duration < 5s`; host custom pode subir o cap ou omiti-lo |
 | Host custom sem cap | Volume alto por escolha do usuário | Sem cap só fora do host público; a config exibe o valor efetivo e o volume medido |
 | Alvo de latência em caminho diferente do throughput | Bufferbloat e latência não refletem o link saturado | `latency_target = "auto"` deriva do host de `download_url`; alvo explícito é documentado como outro caminho |
-| SNI divergente do host da URL | TLS falha ou apresenta certificado de outro host | SNI efetivo = explícito → preset → host de `download_url` (só HTTPS com hostname); `custom` não injeta; divergência gera `SniMismatch` |
+| SNI divergente do host da URL | TLS falha ou apresenta certificado de outro host | SNI efetivo = explícito → preset → host de `download_url` (só HTTPS com hostname); `custom` não injeta; SNI explícito com host IP ou `http://` é erro de validação (exit 2); divergência gera `SniMismatch` |
 | `download_url` e `upload_url` em hosts diferentes | SNI único não cobre as duas direções | v1 exige o mesmo host (case-insensitive); erro em `server.upload_url` se diferirem; `download_sni`/`upload_sni` ficam para depois |
 | Redirect HTTP para outro host | SNI e verificação foram calculados para a origem inicial | v1 não segue redirect cross-host; documentar como limitação e falhar com erro claro |
 | ICMP pode exigir privilégio; pcap exige Npcap; traceroute pode exigir Administrador | Diagnóstico incompleto | Capability detection, fallback TCP, features opcionais, docs por SO; no Windows, o teste padrão não pede UAC |
@@ -1708,7 +1712,7 @@ Até T3.1, `protocol = "http2"` retorna `Unsupported` e `auto` não anuncia `h2`
 35. **Thresholds do monitor:** só com métrica válida; ausência ou `n < 10` gera warning, não violação; exit 3 se o probe inteiro falhar, 5 se parcial sem violação e 4 se houver violação válida (4 prevalece).
 36. **Features opcionais:** flag explícita sem a feature compilada falha com exit 2; capacidade vinda só do config avisa e segue sem o probe.
 37. **`--server`:** atalho de preset aplicado depois do TOML e antes da validação; substitui `download_url`, `upload_url` e `latency_target` e injeta o SNI do preset `cloudflare` quando `server.sni` não estiver definido; os caps seguem o host resolvido. `custom` exige URLs explícitas e não injeta SNI; preset desconhecido é exit 2.
-38. **SNI:** `server.sni: Option<String>`; efetivo = explícito → preset `cloudflare` → host de `download_url`, com derivação automática só para `https://` com hostname. `custom` não injeta nem apaga valor explícito; SNI explícito com URL `http://` é erro de validação (exit 2), e SNI explícito inválido também é erro; divergência com o host da URL é warning `SniMismatch`. `TargetSummary.sni` registra o valor efetivo; URL em IP ou `http://` não envia SNI.
+38. **SNI:** `server.sni: Option<String>`; efetivo = explícito → preset `cloudflare` → host de `download_url`, com derivação automática só para `https://` com hostname. `custom` não injeta nem apaga valor explícito; SNI explícito com URL `http://` ou com host IP é erro de validação (exit 2), e SNI explícito inválido também é erro; divergência com o host da URL é warning `SniMismatch`. `TargetSummary.sni` registra o valor efetivo; URL em IP ou `http://` não envia SNI.
 39. **Host e esquema únicos:** `download_url` e `upload_url` têm o mesmo host e o mesmo esquema no v1; portas e caminhos podem diferir. Divergência é erro de validação, porque um único SNI cobre as duas direções; `download_sni`/`upload_sni` e esquemas separados ficam para o futuro.
 40. **Redirect cross-host:** fora do v1; um redirect para outro host não é seguido e gera erro claro, porque SNI e verificação foram calculados para a origem inicial.
 41. **Contratos do motor:** `TestPlan` é o plano de execução resolvido, não a `Config` inteira; a `Config` valida e constrói adaptadores (`ip_family`, `insecure`, timeouts, resolver) e o plano carrega alvo (`TargetSpec`), protocolo, fases, streams, janelas, bytes, amostragem e `pcap`. `ProbeContext` carrega `TargetSpec`, `ProtocolSelection`, fase, stream, `request_bytes`, `sample_interval`, `budget` opcional, `deadline` e `Clock`; `SampleSink` é `Clone + Send + Sync` com contador de descartes. Probes não recebem `Config`.
@@ -1749,7 +1753,7 @@ Até T3.1, `protocol = "http2"` retorna `Unsupported` e `auto` não anuncia `h2`
 76. **Saídas do bench:** `BenchPlanSummary` guarda mode, duration, warmup, alvos de bytes, request_bytes, sample_interval e caps; `download_url_resolved` vem do primeiro run que baixou; CSV inclui totais, erros e warnings e uma linha para falha de preflight; a tabela inclui eficiência/platô e `efficiency_n`, com eficiência pareada; exit 5 cobre ao menos um run válido com algum incompleto; `Cancelled` tem precedência.
 77. **Sinais e DNS por família:** `ThroughputOutcome.signals: Option<ResponseSignals>` alimenta `StreamReport.signals` e fica `None` sem resposta; o warmup não reporta sinais. `DnsOutcome.rcode` só é `None` quando as respostas da família divergem, com `DnsInconsistentRcode`; timeout total é `Err(ProbeError::Timeout { phase: Phase::ResolveDns })` e vira `PhaseError.kind = ErrorKind::Timeout` no relatório.
 78. **Bufferbloat e escopo de tráfego:** `BufferbloatDirection` tem `idle`/`loaded`/deltas/`grade`/`saturated_for`/`load_fraction` opcionais; direção tentada e inválida é `Some(Inconclusive)`, não tentada é `None`. `traffic.app` e pcap são run-level com warmup; `by_stream`/`DirectionReport` são janela medida; pcap incompleto (`wire_bytes < payload_bytes`) é `None` + `PcapIncomplete`.
-79. **Ownership e metadados:** `Report.errors/warnings` cobrem throughput/latência/engine e `DiagnosticsReport.errors/warnings` cobrem só DNS/TCP/TLS/ICMP/UDP/traceroute, sem espelhamento; o diagnóstico aninhado copia `schema_version`/`started_at`/`target`/`status`. `TargetSpec.preset` é a chave aplicada e `server` é só rótulo humano. SNI explícito com URL `http://` é erro de validação (exit 2).
+79. **Ownership e metadados:** `Report.errors/warnings` cobrem throughput/latência/engine e `DiagnosticsReport.errors/warnings` cobrem só DNS/TCP/TLS/ICMP/UDP/traceroute, sem espelhamento; o diagnóstico aninhado copia `schema_version`/`started_at`/`target`/`status`. `TargetSpec.preset` é a chave aplicada e `server` é só rótulo humano. SNI explícito com URL `http://` ou host IP é erro de validação (exit 2).
 80. **CLI, alvos e eficiência:** `--ipv4`/`--ipv6` são globais; `--json`+`--tui`, `--tui` sem feature ou em não-TTY retornam exit 2; `latency_target`/`tcp_target`/`udp_target`/`dns_server` passam por parser `host[:porta]` (IPv6 entre colchetes, porta 1–65535, sintaxe inválida exit 2). A eficiência do bench é a mediana das razões `t(2N)/t(N)` de runs pareados por índice de repetição, direção e protocolo, com `efficiency_n` e `plateau` derivados dela.
 81. **Wire run-level:** `TransferRates` tem só `payload_goodput`, `application` e `transport_payload`; `wire` não existe por direção nem por stream. O pcap registra `wire_bytes` e `overhead_ratio` da execução completa, incluindo warmup, e não rateia o total por direção.
 82. **Plateau:** com `throughput(N) == 0`, `efficiency` e `plateau` são `None` e `efficiency_n = 0`; sem pares válidos mas com `throughput(N) > 0`, `efficiency = None`, `efficiency_n = 0` e `plateau = Some(false)`; com pares, `efficiency = mediana(t(2N)/t(N))/2`, `efficiency_n = pares` e `plateau = Some(ganho < 20%)`.
@@ -1781,7 +1785,7 @@ Até T3.1, `protocol = "http2"` retorna `Unsupported` e `auto` não anuncia `h2`
 - [ ] `monitor` avalia thresholds só com métrica válida; ausência ou `n < 10` vira warning, sem `violations` e sem exit 4; probe inteiro falho retorna 3, parcial sem violação retorna 5 e violação válida retorna 4.
 - [ ] Flags `--pcap`, `--traceroute` e `--udp-target` sem a feature compilada falham com exit 2; a mesma capacidade vinda do config avisa e segue sem o probe; no `bench`, protocolo sem feature aborta com exit 2 antes da primeira execução, e `bench` sem flags usa o default válido para a build (`http1` e, se existir, `http2`).
 - [ ] `--server <preset>` substitui `download_url`, `upload_url` e `latency_target` e injeta o SNI do preset `cloudflare` quando `server.sni` não estiver definido, após o TOML e antes da validação; `custom` exige URLs explícitas, não injeta SNI e preset desconhecido retorna 2.
-- [ ] SNI efetivo segue explícito → preset → host, com derivação só em HTTPS hostname; `TargetSummary.sni` o registra, SNI explícito inválido falha, SNI explícito com `http://` é erro de validação (exit 2), divergência gera warning e URL em IP/`http://` não envia SNI.
+- [ ] SNI efetivo segue explícito → preset → host, com derivação só em HTTPS hostname; `TargetSummary.sni` o registra, SNI explícito inválido falha, SNI explícito com `http://` ou host IP é erro de validação (exit 2), divergência gera warning e URL em IP/`http://` não envia SNI.
 - [ ] `download_url` e `upload_url` têm o mesmo host e o mesmo esquema; divergência falha em `server.upload_url`; redirect cross-host não é seguido.
 - [ ] Config TOML validada, com defaults, precedência, `request_bytes`, `warmup` 0..=duration/2 nos dois modos, `ip_family` com `--ipv4`/`--ipv6` globais, `dns_compare`, `udp`/`udp_target`, `probe_bytes` (`"none"` sem teto), caps por host (público 200 MB/100 MB, máx. 2 GB/1 GB; custom opcional/sem cap), `bench.streams` em cadeia, `bench.runs`, parser `host[:porta]` dos alvos e erros por campo.
 - [ ] Threshold de monitor violado retorna exit 4 ao final, com ou sem `--fail-fast`.

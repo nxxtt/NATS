@@ -853,7 +853,7 @@ pub struct MonitorRecord {
     pub started_at: OffsetDateTime,
     /// Alvo usado.
     pub target: TargetSummary,
-    /// Protocolo negociado.
+    /// Protocolo negociado no download.
     pub protocol: Option<ProtocolInfo>,
     /// Parâmetros da sonda.
     pub probe: MonitorProbe,

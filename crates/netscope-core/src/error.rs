@@ -13,7 +13,7 @@ use crate::units::ByteCount;
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// Falha de leitura do arquivo de configuração.
-    #[error("não foi possível ler a configuração em {}: {source}", path.display())]
+    #[error("falha ao ler {}: {source}", path.display())]
     Io {
         /// Caminho do arquivo que não pôde ser lido.
         path: PathBuf,
@@ -63,19 +63,19 @@ pub enum ProbeError {
         phase: Phase,
     },
     /// Falha de resolução DNS.
-    #[error("falha de DNS: {0}")]
+    #[error("DNS falhou: {0}")]
     Dns(String),
     /// Falha ao estabelecer conexão TCP.
-    #[error("falha de conexão: {0}")]
+    #[error("conexão TCP falhou: {0}")]
     Connect(String),
     /// Falha no handshake TLS.
-    #[error("falha de TLS: {0}")]
+    #[error("handshake TLS falhou: {0}")]
     Tls(String),
     /// O servidor respondeu com um status HTTP inesperado.
     #[error("HTTP retornou status {0}")]
     HttpStatus(u16),
     /// O servidor limitou a taxa de requisições.
-    #[error("servidor limitou a taxa (status {status})")]
+    #[error("servidor limitou a taxa (status {status}, retry-after {retry_after:?})")]
     RateLimited {
         /// Status HTTP retornado pelo servidor.
         status: u16,
@@ -95,13 +95,13 @@ pub enum ProbeError {
         received: ByteCount,
     },
     /// O sistema operacional negou a permissão necessária.
-    #[error("permissão negada: {0}")]
+    #[error("permissão negada para {0}")]
     PermissionDenied(&'static str),
     /// A operação foi cancelada.
     #[error("operação cancelada")]
     Cancelled,
     /// O recurso ou protocolo não é suportado por esta build.
-    #[error("recurso não suportado: {0}")]
+    #[error("protocolo não suportado nesta build: {0}")]
     Unsupported(&'static str),
 }
 
@@ -109,10 +109,10 @@ pub enum ProbeError {
 #[derive(Debug, Error)]
 pub enum RunError {
     /// O recurso ou protocolo não é suportado por esta build.
-    #[error("recurso não suportado: {0}")]
+    #[error("protocolo não suportado nesta build: {0}")]
     Unsupported(&'static str),
     /// Falha de I/O não classificada.
-    #[error(transparent)]
+    #[error("falha de I/O: {0}")]
     Io(#[from] io::Error),
     /// Falha interna inesperada.
     #[error("erro interno: {0}")]

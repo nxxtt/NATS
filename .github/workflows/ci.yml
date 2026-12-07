@@ -32,14 +32,6 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
 
-  msrv:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2.9.3
-      - run: cargo check --workspace
-
   pcap-linux:
     runs-on: ubuntu-latest
     steps:
