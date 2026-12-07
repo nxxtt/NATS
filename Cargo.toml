@@ -21,7 +21,7 @@ netscope-net = { path = "crates/netscope-net" }
 # core
 thiserror = "2.0.21"
 serde = { version = "1.0.229", features = ["derive"] }
-toml = "1.2.3"
+toml = "1.2.3+spec-1.1.0"
 humantime = "2.4.0"
 humantime-serde = "1.1.1"
 url = "2.5.9"
