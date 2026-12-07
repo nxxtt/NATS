@@ -74,7 +74,7 @@ pub enum IpFamily {
 }
 
 /// Protocolo HTTP avaliado pelo benchmark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BenchProtocol {
     /// HTTP/1.1.
@@ -468,7 +468,37 @@ impl TryFrom<RawConfig> for Config {
             .latency_target
             .clone()
             .unwrap_or_else(|| "auto".to_owned());
+        let timeout = general.timeout.unwrap_or(Duration::from_secs(5));
+        let log_level = general.log_level.unwrap_or_else(|| "info".to_owned());
+        let monitor_interval = monitor.interval.unwrap_or(Duration::from_secs(300));
+        let monitor_history = monitor
+            .history
+            .unwrap_or_else(|| "netscope-history.jsonl".to_owned());
+        let probe_duration = monitor.probe_duration.unwrap_or(Duration::from_secs(3));
+        let probe_bytes = match monitor.probe_bytes {
+            None => Some(DEFAULT_PROBE_BYTES),
+            Some(ProbeBytes::Unlimited) => None,
+            Some(ProbeBytes::Bytes(bytes)) => Some(bytes),
+        };
+        let latency_samples = monitor.latency_samples.unwrap_or(30);
+        let bench_runs = bench.runs.unwrap_or(10);
+        let bench_protocols = bench
+            .protocols
+            .unwrap_or_else(|| vec![BenchProtocol::Http1]);
+        let bench_streams = bench.streams.unwrap_or_else(|| vec![1, 2, 4, 8]);
 
+        validate_general(&timeout, &log_level, &mut errors);
+        validate_monitor(
+            &MonitorValidation {
+                interval: monitor_interval,
+                probe_duration,
+                probe_bytes,
+                latency_samples,
+                sample_interval,
+            },
+            &mut errors,
+        );
+        validate_bench(bench_runs, &bench_protocols, &bench_streams, &mut errors);
         validate_test(
             &TestValidation {
                 mode,
@@ -489,6 +519,7 @@ impl TryFrom<RawConfig> for Config {
             &TargetValidation {
                 latency_target: &latency_target,
                 tcp_target: diagnostics.tcp_target.as_deref(),
+                udp: diagnostics.udp.unwrap_or(false),
                 udp_target: diagnostics.udp_target.as_deref(),
                 dns_server: server.dns_server.as_deref(),
                 sni: server.sni.as_deref(),
@@ -506,8 +537,8 @@ impl TryFrom<RawConfig> for Config {
 
         Ok(Self {
             general: GeneralConfig {
-                timeout: general.timeout.unwrap_or(Duration::from_secs(5)),
-                log_level: general.log_level.unwrap_or_else(|| "info".to_owned()),
+                timeout,
+                log_level,
                 output: general.output.unwrap_or(OutputFormat::Human),
                 color: general.color.unwrap_or(ColorChoice::Auto),
                 ip_family: general.ip_family.unwrap_or(IpFamily::Auto),
@@ -548,28 +579,20 @@ impl TryFrom<RawConfig> for Config {
                 udp_target: diagnostics.udp_target,
             },
             monitor: MonitorConfig {
-                interval: monitor.interval.unwrap_or(Duration::from_secs(300)),
+                interval: monitor_interval,
                 count: monitor.count.unwrap_or(0),
-                history: monitor
-                    .history
-                    .unwrap_or_else(|| "netscope-history.jsonl".to_owned()),
-                probe_duration: monitor.probe_duration.unwrap_or(Duration::from_secs(3)),
-                probe_bytes: match monitor.probe_bytes {
-                    None => Some(DEFAULT_PROBE_BYTES),
-                    Some(ProbeBytes::Unlimited) => None,
-                    Some(ProbeBytes::Bytes(bytes)) => Some(bytes),
-                },
-                latency_samples: monitor.latency_samples.unwrap_or(30),
+                history: monitor_history,
+                probe_duration,
+                probe_bytes,
+                latency_samples,
                 min_download: monitor.min_download,
                 max_latency: monitor.max_latency,
                 max_loss: monitor.max_loss,
             },
             bench: BenchConfig {
-                runs: bench.runs.unwrap_or(10),
-                protocols: bench
-                    .protocols
-                    .unwrap_or_else(|| vec![BenchProtocol::Http1]),
-                streams: bench.streams.unwrap_or_else(|| vec![1, 2, 4, 8]),
+                runs: bench_runs,
+                protocols: bench_protocols,
+                streams: bench_streams,
             },
         })
     }
@@ -606,6 +629,153 @@ fn parse_url(raw: &str, field: &str, errors: &mut Vec<FieldError>) -> Option<url
             None
         }
     }
+}
+
+fn validate_general(timeout: &Duration, log_level: &str, errors: &mut Vec<FieldError>) {
+    if timeout.is_zero() {
+        errors.push(FieldError {
+            field: "general.timeout".to_owned(),
+            reason: "deve ser maior que zero".to_owned(),
+        });
+    }
+    if !matches!(log_level, "trace" | "debug" | "info" | "warn" | "error") {
+        errors.push(FieldError {
+            field: "general.log_level".to_owned(),
+            reason: "deve ser trace, debug, info, warn ou error".to_owned(),
+        });
+    }
+}
+
+struct MonitorValidation {
+    interval: Duration,
+    probe_duration: Duration,
+    probe_bytes: Option<ByteCount>,
+    latency_samples: u32,
+    sample_interval: Duration,
+}
+
+fn validate_monitor(monitor: &MonitorValidation, errors: &mut Vec<FieldError>) {
+    if monitor.interval.is_zero() {
+        errors.push(FieldError {
+            field: "monitor.interval".to_owned(),
+            reason: "deve ser maior que zero".to_owned(),
+        });
+    }
+    if !(Duration::from_secs(1)..=Duration::from_secs(60)).contains(&monitor.probe_duration) {
+        errors.push(FieldError {
+            field: "monitor.probe_duration".to_owned(),
+            reason: "deve ficar entre 1s e 60s".to_owned(),
+        });
+    }
+    if monitor.probe_bytes.is_some_and(|bytes| bytes.get() == 0) {
+        errors.push(FieldError {
+            field: "monitor.probe_bytes".to_owned(),
+            reason: "deve ser maior que zero ou \"none\"".to_owned(),
+        });
+    }
+    if monitor.latency_samples < 10 {
+        errors.push(FieldError {
+            field: "monitor.latency_samples".to_owned(),
+            reason: "deve ser no mínimo 10".to_owned(),
+        });
+    }
+    if monitor.sample_interval > monitor.probe_duration {
+        errors.push(FieldError {
+            field: "test.sample_interval".to_owned(),
+            reason: "não pode exceder monitor.probe_duration".to_owned(),
+        });
+    }
+}
+
+fn validate_bench(
+    runs: u32,
+    protocols: &[BenchProtocol],
+    streams: &[u8],
+    errors: &mut Vec<FieldError>,
+) {
+    if runs == 0 {
+        errors.push(FieldError {
+            field: "bench.runs".to_owned(),
+            reason: "deve ser no mínimo 1".to_owned(),
+        });
+    }
+
+    let mut unique = std::collections::HashSet::new();
+    if protocols.is_empty() {
+        errors.push(FieldError {
+            field: "bench.protocols".to_owned(),
+            reason: "não pode ser vazia".to_owned(),
+        });
+    } else if !protocols.iter().all(|protocol| unique.insert(*protocol)) {
+        errors.push(FieldError {
+            field: "bench.protocols".to_owned(),
+            reason: "não pode conter duplicatas".to_owned(),
+        });
+    }
+
+    let valid_chain = !streams.is_empty()
+        && (1..=64).contains(&streams[0])
+        && streams
+            .windows(2)
+            .all(|pair| pair[0].checked_mul(2) == Some(pair[1]) && pair[1] <= 64);
+    if !valid_chain {
+        errors.push(FieldError {
+            field: "bench.streams".to_owned(),
+            reason: "deve ser uma cadeia de dobramento entre 1 e 64".to_owned(),
+        });
+    }
+}
+
+/// Features de protocolo compiladas, consultadas pela CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProtocolFeatures {
+    /// HTTP/2 disponível.
+    pub http2: bool,
+    /// QUIC/HTTP3 disponível.
+    pub quic: bool,
+}
+
+/// Protocolos padrão do bench conforme a feature HTTP/2.
+#[must_use]
+pub fn default_bench_protocols(http2: bool) -> Vec<BenchProtocol> {
+    if http2 {
+        vec![BenchProtocol::Http1, BenchProtocol::Http2]
+    } else {
+        vec![BenchProtocol::Http1]
+    }
+}
+
+/// Valida protocolos explícitos contra as features compiladas.
+#[must_use]
+pub fn validate_protocol_features(config: &Config, features: ProtocolFeatures) -> Vec<FieldError> {
+    let mut errors = Vec::new();
+    let test_ok = match config.test.protocol {
+        ProtocolSelection::Auto | ProtocolSelection::Http1 => true,
+        ProtocolSelection::Http2 => features.http2,
+        ProtocolSelection::Http3 => features.quic,
+    };
+    if !test_ok {
+        errors.push(FieldError {
+            field: "test.protocol".to_owned(),
+            reason: "protocolo indisponível nesta build".to_owned(),
+        });
+    }
+    let bench_ok = config
+        .bench
+        .protocols
+        .iter()
+        .all(|protocol| match protocol {
+            BenchProtocol::Http1 => true,
+            BenchProtocol::Http2 => features.http2,
+            BenchProtocol::Http3 => features.quic,
+        });
+    if !bench_ok {
+        errors.push(FieldError {
+            field: "bench.protocols".to_owned(),
+            reason: "contém protocolo indisponível nesta build".to_owned(),
+        });
+    }
+    errors
 }
 
 struct TestValidation {
@@ -737,6 +907,7 @@ fn validate_byte_target(
 struct TargetValidation<'a> {
     latency_target: &'a str,
     tcp_target: Option<&'a str>,
+    udp: bool,
     udp_target: Option<&'a str>,
     dns_server: Option<&'a str>,
     sni: Option<&'a str>,
@@ -759,6 +930,12 @@ fn validate_targets(targets: &TargetValidation<'_>, errors: &mut Vec<FieldError>
                 reason: error.to_string(),
             });
         }
+    }
+    if targets.udp && targets.udp_target.is_none() {
+        errors.push(FieldError {
+            field: "diagnostics.udp_target".to_owned(),
+            reason: "obrigatório quando diagnostics.udp = true".to_owned(),
+        });
     }
     if let Some(raw) = targets.udp_target {
         match parse_host_port(raw) {

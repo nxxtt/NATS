@@ -229,7 +229,7 @@ fn sni_mismatch_warning() {
             .iter()
             .any(|warning| matches!(warning.code, WarningCode::SniMismatch))
     );
-    assert!(parse("").warnings().is_empty());
+    assert!(matches!(parse("").warnings().as_slice(), []));
 }
 
 #[test]
